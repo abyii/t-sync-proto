@@ -23,7 +23,7 @@ import "com/github/abyii/tsync/v1/metadata.proto";
 
 import "google/protobuf/timestamp.proto";
 
-option go_package = "github.com/abyii/t-sync/gen/go/v1;tsyncv1";
+option go_package = "github.com/abyii/tsync/gen/go/v1;tsyncv1";
 
 // ---------------------------------------------------------------------------
 // BackupMetadata — root message, the single serialized ".tsync" file.
@@ -48,15 +48,13 @@ message BackupMetadata {
   // version's path map references its hash (GC responsibility of the writer).
   map<string, com.github.abyii.tsync.v1.FileRecord> files = 2;
 
-  // Asymmetric public keys used to wrap per-file DEKs, keyed by key_id.
-  // key_id is an arbitrary stable identifier chosen by the implementor
-  // (e.g. SHA-256 fingerprint of the key, or a human-readable label).
+  // VM long-lived Curve25519 public keys, keyed by key_id.
+  // Values are raw 32-byte Curve25519 public keys as used by NaCl/libsodium
+  // (not SPKI-wrapped — just the raw bytes from nacl.public.PublicKey).
   //
-  // The actual key bytes are DER-encoded SubjectPublicKeyInfo (SPKI), which
-  // is algorithm-agnostic and the standard encoding for RSA, EC, and X25519.
-  //
-  // Stored here once rather than repeated in every FileRecord. A FileRecord
-  // references a key only by key_id.
+  // Optional — only needed if you use key_id in FileRecord (e.g. for key
+  // rotation). If you have a single permanent VM keypair, this map may be
+  // empty and the public key managed out-of-band.
   map<string, bytes> public_keys = 3;
 
   // Schema version of this file. Always "1" for messages in this package.
@@ -64,9 +62,9 @@ message BackupMetadata {
   // schema_version rather than silently misinterpret them.
   uint32 schema_version = 4;
 
-  // Human-readable label for this backup store (e.g. "my-project-backup").
-  // Optional. Not used during reconstruction; informational only.
-  string store_label = 5;
+  // Optional. Human-readable label for this backup store (e.g. "my-project-backup").
+  // Not used during reconstruction; informational only.
+  optional string store_label = 5;
 
   // When this metadata file was last written/updated.
   google.protobuf.Timestamp last_updated = 6;
