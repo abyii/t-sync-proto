@@ -130,7 +130,7 @@ To delete version V:
 1. If any version D has `D.parent_id == V.snowflake_id` (i.e. D is a DELTA
    against V):
    - Resolve D to its complete map (§3).
-   - Overwrite D as a FULL version: set `D.kind = FULL`, `D.path_to_hash =
+   - Overwrite D as a FULL version: set `D.kind = VERSION_KIND_FULL`, `D.path_to_hash =
      resolved_map`, clear `parent_id`, `delta_changes`, `delta_deleted`.
 2. Remove V from `BackupMetadata.versions`.
 3. GC orphaned `FileRecord`s:
@@ -163,7 +163,7 @@ A conforming implementation must:
 
 - Reject any `BackupMetadata` with `schema_version != 1`
 - Reject any `Version` with `kind == VERSION_KIND_UNSPECIFIED`
-- Reject any DELTA version whose parent is not FULL (no chains)
+- Reject any DELTA version whose parent is not VERSION_KIND_FULL (no chains)
 - Correctly implement the DELTA resolution algorithm in §3
 - Correctly derive DOS time/date from `FileRecord.last_modified` for CD entries
 - Embed the xxh3-64 hash in the ZIP Central Directory extra field

@@ -29,24 +29,24 @@ enum VersionKind {
   // The Version contains the complete path→hash map for this snapshot.
   // path_to_hash is populated. parent_id, delta_changes, delta_deleted
   // are all absent/zero.
-  FULL = 1;
+  VERSION_KIND_FULL = 1;
 
   // The Version is stored as a diff against a single parent FULL version.
   // parent_id identifies the parent. delta_changes and delta_deleted describe
   // the diff. path_to_hash is absent.
   //
   // Resolution algorithm (single-hop only — never chain two DELTAs):
-  //   1. Fetch parent Version (must be FULL).
+  //   1. Fetch parent Version (must be VERSION_KIND_FULL).
   //   2. Copy parent.path_to_hash into a working map.
   //   3. Upsert all entries from delta_changes into the working map.
   //   4. Delete all paths listed in delta_deleted from the working map.
   //   5. The resulting map is the complete snapshot for this Version.
   //
-  // Writer heuristic — prefer FULL when:
+  // Writer heuristic — prefer VERSION_KIND_FULL when:
   //   len(delta_changes) + len(delta_deleted) >= surviving file count
   // This naturally avoids storing 600 tombstones when 600 of 1000 files
-  // are deleted; the writer just emits a FULL with the 400 survivors.
-  DELTA = 2;
+  // are deleted; the writer just emits a VERSION_KIND_FULL with the 400 survivors.
+  VERSION_KIND_DELTA = 2;
 }
 
 // ---------------------------------------------------------------------------
@@ -66,32 +66,32 @@ message Version {
   // VERSION_KIND_UNSPECIFIED; writers must always set this explicitly.
   VersionKind kind = 3;
 
-  // FULL only — complete map of every file path in this snapshot to the
+  // VERSION_KIND_FULL only — complete map of every file path in this snapshot to the
   // xxh3-64 hash (16-char lowercase hex) of its raw content.
   //
-  // Absent when kind = DELTA.
+  // Absent when kind = VERSION_KIND_DELTA.
   map<string, string> path_to_hash = 4;
 
-  // DELTA only — snowflake_id of the parent Version. The parent must:
+  // VERSION_KIND_DELTA only — snowflake_id of the parent Version. The parent must:
   //   (a) exist in BackupMetadata.versions, and
-  //   (b) have kind = FULL.
-  // Chaining (parent is itself a DELTA) is explicitly forbidden.
+  //   (b) have kind = VERSION_KIND_FULL.
+  // Chaining (parent is itself a VERSION_KIND_DELTA) is explicitly forbidden.
   //
-  // Zero when kind = FULL.
+  // Zero when kind = VERSION_KIND_FULL.
   fixed64 parent_id = 5;
 
-  // DELTA only — files added or modified relative to the parent snapshot.
+  // VERSION_KIND_DELTA only — files added or modified relative to the parent snapshot.
   // Key: file path. Value: new xxh3-64 hash (16-char lowercase hex).
   //
-  // Absent when kind = FULL.
+  // Absent when kind = VERSION_KIND_FULL.
   map<string, string> delta_changes = 6;
 
-  // DELTA only — file paths deleted relative to the parent snapshot.
+  // VERSION_KIND_DELTA only — file paths deleted relative to the parent snapshot.
   // Only populated when the deletion set is small. When most files are
-  // deleted the writer emits a FULL snapshot instead (see VersionKind.DELTA
+  // deleted the writer emits a VERSION_KIND_FULL snapshot instead (see VersionKind.VERSION_KIND_DELTA
   // writer heuristic above).
   //
-  // Absent when kind = FULL.
+  // Absent when kind = VERSION_KIND_FULL.
   repeated string delta_deleted = 7;
 
   // Optional human-readable tag for this version (e.g. "pre-release-v2.0").

@@ -14,25 +14,25 @@ inputs:
 
 plugins:
   # --- Go ---
-  - plugin: buf.build/protocolbuffers/go
+  - remote: buf.build/protocolbuffers/go
     out: gen/go
     opt:
       - paths=source_relative
 
   # Go gRPC (uncomment if you add RPC services later)
-  # - plugin: buf.build/grpc/go
+  # - remote: buf.build/grpc/go
   #   out: gen/go
   #   opt:
   #     - paths=source_relative
 
   # --- Python (uncomment when adding a Python client) ---
-  # - plugin: buf.build/protocolbuffers/python
+  # - remote: buf.build/protocolbuffers/python
   #   out: gen/python
 
   # --- Java (uncomment when adding a Java/Kotlin client) ---
-  # - plugin: buf.build/protocolbuffers/java
+  # - remote: buf.build/protocolbuffers/java
   #   out: gen/java
 
   # --- TypeScript (uncomment when adding a TS client) ---
-  # - plugin: buf.build/bufbuild/es
+  # - remote: buf.build/bufbuild/es
   #   out: gen/ts

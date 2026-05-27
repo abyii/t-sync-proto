@@ -1,4 +1,4 @@
-// t-sync.proto
+// t_sync.proto
 // T-Sync Incremental ZIP Backup Standard — v1
 //
 // Defines the top-level BackupMetadata message: the single serialized blob
@@ -19,7 +19,7 @@ syntax = "proto3";
 
 package com.github.abyii.tsync.v1;
 
-import "com/github/abyii/t-sync/v1/metadata.proto";
+import "com/github/abyii/tsync/v1/metadata.proto";
 
 import "google/protobuf/timestamp.proto";
 
@@ -34,8 +34,8 @@ message BackupMetadata {
   // as a decimal string (proto map keys must be strings or integers; decimal
   // string keeps it human-readable in JSON transcoding).
   //
-  // Invariant: every Version whose kind = DELTA must have its parent_id
-  // present as a key here, and that parent must have kind = FULL. Chains
+  // Invariant: every Version whose kind = VERSION_KIND_DELTA must have its parent_id
+  // present as a key here, and that parent must have kind = VERSION_KIND_FULL. Chains
   // (delta → delta → full) are forbidden and must be rejected on read.
   map<string, com.github.abyii.tsync.v1.Version> versions = 1;
 

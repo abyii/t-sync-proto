@@ -7,7 +7,9 @@ version: v2
 # The module name on the Buf Schema Registry (BSR).
 # After creating an account at buf.build, replace "abyii" with your BSR
 # username/org. This is the address consumers will depend on.
-name: buf.build/abyii/t-sync
+modules:
+  - path: proto
+    name: buf.build/abyii/t-sync
 
 # External dependencies. googleapis provides google.protobuf.Timestamp.
 deps:
