@@ -1,0 +1,164 @@
+// metadata.proto
+// T-Sync Incremental ZIP Backup Standard — v1
+//
+// Defines the core domain messages:
+//   - Version      : a single backup snapshot (full or delta)
+//   - FileRecord   : encryption keys + metadata for one unique content blob
+//   - VersionKind  : discriminates full snapshots from delta snapshots
+//
+// These are separated from the root BackupMetadata message (t-sync.proto) so
+// that clients which only need to inspect individual records can import a
+// narrower surface. Both files are always published and versioned together.
+
+syntax = "proto3";
+
+package com.github.abyii.tsync.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/abyii/t-sync/gen/go/v1;tsyncv1";
+
+// ---------------------------------------------------------------------------
+// VersionKind — discriminates how a Version's path map is stored.
+// ---------------------------------------------------------------------------
+enum VersionKind {
+  // Default zero value. A Version with this kind is invalid and must be
+  // rejected. Writers must always set an explicit kind.
+  VERSION_KIND_UNSPECIFIED = 0;
+
+  // The Version contains the complete path→hash map for this snapshot.
+  // path_to_hash is populated. parent_id, delta_changes, delta_deleted
+  // are all absent/zero.
+  FULL = 1;
+
+  // The Version is stored as a diff against a single parent FULL version.
+  // parent_id identifies the parent. delta_changes and delta_deleted describe
+  // the diff. path_to_hash is absent.
+  //
+  // Resolution algorithm (single-hop only — never chain two DELTAs):
+  //   1. Fetch parent Version (must be FULL).
+  //   2. Copy parent.path_to_hash into a working map.
+  //   3. Upsert all entries from delta_changes into the working map.
+  //   4. Delete all paths listed in delta_deleted from the working map.
+  //   5. The resulting map is the complete snapshot for this Version.
+  //
+  // Writer heuristic — prefer FULL when:
+  //   len(delta_changes) + len(delta_deleted) >= surviving file count
+  // This naturally avoids storing 600 tombstones when 600 of 1000 files
+  // are deleted; the writer just emits a FULL with the 400 survivors.
+  DELTA = 2;
+}
+
+// ---------------------------------------------------------------------------
+// Version — one backup snapshot.
+// ---------------------------------------------------------------------------
+message Version {
+
+  // Snowflake ID uniquely identifying this version. Also the map key in
+  // BackupMetadata.versions (rendered as decimal string there).
+  // Encoded as fixed64 to avoid varint overhead on a full 64-bit value.
+  fixed64 snowflake_id = 1;
+
+  // Wall-clock time at which this backup snapshot was taken.
+  google.protobuf.Timestamp backup_timestamp = 2;
+
+  // Whether this version is a full snapshot or a delta. Must not be
+  // VERSION_KIND_UNSPECIFIED; writers must always set this explicitly.
+  VersionKind kind = 3;
+
+  // FULL only — complete map of every file path in this snapshot to the
+  // xxh3-64 hash (16-char lowercase hex) of its raw content.
+  //
+  // Absent when kind = DELTA.
+  map<string, string> path_to_hash = 4;
+
+  // DELTA only — snowflake_id of the parent Version. The parent must:
+  //   (a) exist in BackupMetadata.versions, and
+  //   (b) have kind = FULL.
+  // Chaining (parent is itself a DELTA) is explicitly forbidden.
+  //
+  // Zero when kind = FULL.
+  fixed64 parent_id = 5;
+
+  // DELTA only — files added or modified relative to the parent snapshot.
+  // Key: file path. Value: new xxh3-64 hash (16-char lowercase hex).
+  //
+  // Absent when kind = FULL.
+  map<string, string> delta_changes = 6;
+
+  // DELTA only — file paths deleted relative to the parent snapshot.
+  // Only populated when the deletion set is small. When most files are
+  // deleted the writer emits a FULL snapshot instead (see VersionKind.DELTA
+  // writer heuristic above).
+  //
+  // Absent when kind = FULL.
+  repeated string delta_deleted = 7;
+
+  // Optional human-readable tag for this version (e.g. "pre-release-v2.0").
+  // Not used during reconstruction; informational only.
+  string label = 8;
+}
+
+// ---------------------------------------------------------------------------
+// FileRecord — encryption metadata for one unique content blob.
+//
+// Keyed in BackupMetadata.files by the xxh3-64 hash of the raw (pre-
+// compression, pre-encryption) file content, as a 16-char lowercase hex
+// string. This hash plays the same role as CRC-32 in a standard ZIP central
+// directory, but with stronger collision resistance.
+//
+// The corresponding object in the object store contains:
+//   [ Local File Header (LFH) | encrypted compressed content | Data Descriptor ]
+// The LFH and Data Descriptor are NOT encrypted, so compression method and
+// CRC-32 are readable directly from the file-part object without decryption.
+// They are not duplicated here to avoid redundancy.
+// ---------------------------------------------------------------------------
+message FileRecord {
+
+  // --- Encryption ---
+
+  // Identifies which public key in BackupMetadata.public_keys was used to
+  // wrap the DEK. Must match a key in that map.
+  string key_id = 1;
+
+  // The Data Encryption Key (DEK) encrypted with the asymmetric public key
+  // identified by key_id. Decrypt this first (using the corresponding private
+  // key) to recover the symmetric key needed to decrypt the file-part object.
+  //
+  // The DEK encryption scheme (e.g. RSA-OAEP-SHA256, ECIES, X25519+AES-GCM)
+  // is not encoded in this field; it is an out-of-band implementation
+  // agreement between writer and reader. Future versions may add a
+  // key_algorithm enum field for this.
+  bytes encrypted_dek = 2;
+
+  // --- Content identity ---
+
+  // xxh3-64 hash of the raw file content (pre-compression, pre-encryption),
+  // as a 64-bit fixed-width value. Same value as the map key in
+  // BackupMetadata.files (which stores it as hex string). Stored here as
+  // fixed64 for compact binary representation and self-contained validation.
+  //
+  // Use fixed64 (not uint64/int64) because this is a fixed-width opaque hash,
+  // not a number to be varinted.
+  fixed64 xxh3_64 = 3;
+
+  // --- Size metadata ---
+  // These are also present in the Data Descriptor of the file-part object.
+  // Duplicated here for fast reporting and progress estimation without
+  // fetching or decrypting any file-part objects.
+
+  // Size in bytes of the compressed (and encrypted) content in the file-part
+  // object. This is the on-disk/on-wire size of the payload.
+  int64 compressed_size = 4;
+
+  // Size in bytes of the original uncompressed file content.
+  int64 uncompressed_size = 5;
+
+  // --- Timestamps ---
+
+  // Last-modified timestamp of the source file at backup time.
+  // Full precision stored here. At ZIP reconstruction time, derive the
+  // DOS-packed last_mod_file_time (2 bytes) and last_mod_file_date (2 bytes)
+  // fields for the Central Directory entry from this value.
+  google.protobuf.Timestamp last_modified = 6;
+}
