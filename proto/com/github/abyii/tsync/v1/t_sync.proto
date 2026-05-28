@@ -39,13 +39,14 @@ message BackupMetadata {
   // (delta → delta → full) are forbidden and must be rejected on read.
   map<string, com.github.abyii.tsync.v1.Version> versions = 1;
 
-  // Content-addressable file records, keyed by the xxh3-64 hash of the raw
-  // (pre-compression, pre-encryption) file content, encoded as a 16-character
-  // lowercase hex string (e.g. "3d2cf48ab17e4c1a").
+  // Content-addressable file records, keyed by the compound file key, which is
+  // the CRC32 of the raw (pre-compression, pre-encryption) content formatted as an
+  // 8-character lowercase hex string combined with the uncompressed size in bytes:
+  // <crc32_hex>_<uncompressed_size> (e.g. "1a2b3c4d_12345").
   //
   // One entry exists per unique content blob across all versions. Entries are
   // reference-counted implicitly: a record may be removed only when no live
-  // version's path map references its hash (GC responsibility of the writer).
+  // version's path map references its key (GC responsibility of the writer).
   map<string, com.github.abyii.tsync.v1.FileRecord> files = 2;
 
   // VM long-lived Curve25519 public keys, keyed by key_id.

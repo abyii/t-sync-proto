@@ -52,31 +52,30 @@ type BackupMetadata struct {
 	// present as a key here, and that parent must have kind = VERSION_KIND_FULL. Chains
 	// (delta → delta → full) are forbidden and must be rejected on read.
 	Versions map[string]*Version `protobuf:"bytes,1,rep,name=versions,proto3" json:"versions,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// Content-addressable file records, keyed by the xxh3-64 hash of the raw
-	// (pre-compression, pre-encryption) file content, encoded as a 16-character
-	// lowercase hex string (e.g. "3d2cf48ab17e4c1a").
+	// Content-addressable file records, keyed by the compound file key, which is
+	// the CRC32 of the raw (pre-compression, pre-encryption) content formatted as an
+	// 8-character lowercase hex string combined with the uncompressed size in bytes:
+	// <crc32_hex>_<uncompressed_size> (e.g. "1a2b3c4d_12345").
 	//
 	// One entry exists per unique content blob across all versions. Entries are
 	// reference-counted implicitly: a record may be removed only when no live
-	// version's path map references its hash (GC responsibility of the writer).
+	// version's path map references its key (GC responsibility of the writer).
 	Files map[string]*FileRecord `protobuf:"bytes,2,rep,name=files,proto3" json:"files,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
-	// Asymmetric public keys used to wrap per-file DEKs, keyed by key_id.
-	// key_id is an arbitrary stable identifier chosen by the implementor
-	// (e.g. SHA-256 fingerprint of the key, or a human-readable label).
+	// VM long-lived Curve25519 public keys, keyed by key_id.
+	// Values are raw 32-byte Curve25519 public keys as used by NaCl/libsodium
+	// (not SPKI-wrapped — just the raw bytes from nacl.public.PublicKey).
 	//
-	// The actual key bytes are DER-encoded SubjectPublicKeyInfo (SPKI), which
-	// is algorithm-agnostic and the standard encoding for RSA, EC, and X25519.
-	//
-	// Stored here once rather than repeated in every FileRecord. A FileRecord
-	// references a key only by key_id.
+	// Optional — only needed if you use key_id in FileRecord (e.g. for key
+	// rotation). If you have a single permanent VM keypair, this map may be
+	// empty and the public key managed out-of-band.
 	PublicKeys map[string][]byte `protobuf:"bytes,3,rep,name=public_keys,json=publicKeys,proto3" json:"public_keys,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// Schema version of this file. Always "1" for messages in this package.
 	// Writers must set this. Readers should reject files with an unrecognised
 	// schema_version rather than silently misinterpret them.
 	SchemaVersion uint32 `protobuf:"varint,4,opt,name=schema_version,json=schemaVersion,proto3" json:"schema_version,omitempty"`
-	// Human-readable label for this backup store (e.g. "my-project-backup").
-	// Optional. Not used during reconstruction; informational only.
-	StoreLabel string `protobuf:"bytes,5,opt,name=store_label,json=storeLabel,proto3" json:"store_label,omitempty"`
+	// Optional. Human-readable label for this backup store (e.g. "my-project-backup").
+	// Not used during reconstruction; informational only.
+	StoreLabel *string `protobuf:"bytes,5,opt,name=store_label,json=storeLabel,proto3,oneof" json:"store_label,omitempty"`
 	// When this metadata file was last written/updated.
 	LastUpdated   *timestamppb.Timestamp `protobuf:"bytes,6,opt,name=last_updated,json=lastUpdated,proto3" json:"last_updated,omitempty"`
 	unknownFields protoimpl.UnknownFields
@@ -142,8 +141,8 @@ func (x *BackupMetadata) GetSchemaVersion() uint32 {
 }
 
 func (x *BackupMetadata) GetStoreLabel() string {
-	if x != nil {
-		return x.StoreLabel
+	if x != nil && x.StoreLabel != nil {
+		return *x.StoreLabel
 	}
 	return ""
 }
@@ -159,15 +158,15 @@ var File_com_github_abyii_tsync_v1_t_sync_proto protoreflect.FileDescriptor
 
 const file_com_github_abyii_tsync_v1_t_sync_proto_rawDesc = "" +
 	"\n" +
-	"&com/github/abyii/tsync/v1/t_sync.proto\x12\x19com.github.abyii.tsync.v1\x1a(com/github/abyii/tsync/v1/metadata.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\x95\x05\n" +
+	"&com/github/abyii/tsync/v1/t_sync.proto\x12\x19com.github.abyii.tsync.v1\x1a(com/github/abyii/tsync/v1/metadata.proto\x1a\x1fgoogle/protobuf/timestamp.proto\"\xaa\x05\n" +
 	"\x0eBackupMetadata\x12S\n" +
 	"\bversions\x18\x01 \x03(\v27.com.github.abyii.tsync.v1.BackupMetadata.VersionsEntryR\bversions\x12J\n" +
 	"\x05files\x18\x02 \x03(\v24.com.github.abyii.tsync.v1.BackupMetadata.FilesEntryR\x05files\x12Z\n" +
 	"\vpublic_keys\x18\x03 \x03(\v29.com.github.abyii.tsync.v1.BackupMetadata.PublicKeysEntryR\n" +
 	"publicKeys\x12%\n" +
-	"\x0eschema_version\x18\x04 \x01(\rR\rschemaVersion\x12\x1f\n" +
-	"\vstore_label\x18\x05 \x01(\tR\n" +
-	"storeLabel\x12=\n" +
+	"\x0eschema_version\x18\x04 \x01(\rR\rschemaVersion\x12$\n" +
+	"\vstore_label\x18\x05 \x01(\tH\x00R\n" +
+	"storeLabel\x88\x01\x01\x12=\n" +
 	"\flast_updated\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\vlastUpdated\x1a_\n" +
 	"\rVersionsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x128\n" +
@@ -178,7 +177,8 @@ const file_com_github_abyii_tsync_v1_t_sync_proto_rawDesc = "" +
 	"\x05value\x18\x02 \x01(\v2%.com.github.abyii.tsync.v1.FileRecordR\x05value:\x028\x01\x1a=\n" +
 	"\x0fPublicKeysEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01B+Z)github.com/abyii/t-sync/gen/go/v1;tsyncv1b\x06proto3"
+	"\x05value\x18\x02 \x01(\fR\x05value:\x028\x01B\x0e\n" +
+	"\f_store_labelB*Z(github.com/abyii/tsync/gen/go/v1;tsyncv1b\x06proto3"
 
 var (
 	file_com_github_abyii_tsync_v1_t_sync_proto_rawDescOnce sync.Once
@@ -222,6 +222,7 @@ func file_com_github_abyii_tsync_v1_t_sync_proto_init() {
 		return
 	}
 	file_com_github_abyii_tsync_v1_metadata_proto_init()
+	file_com_github_abyii_tsync_v1_t_sync_proto_msgTypes[0].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

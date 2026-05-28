@@ -7,7 +7,7 @@ A T-Sync backup store consists of two parts:
 1. **A metadata file** (`.tsync`) — a single protobuf-serialized `BackupMetadata`
    message describing all versions, all unique file blobs, and encryption keys.
 
-2. **File-part objects** — one encrypted binary object per unique content hash,
+2. **File-part objects** — one encrypted binary object per unique compound file key,
    stored in any object store (S3, GCS, local disk, etc.). Each object contains:
    ```
    [ Local File Header (LFH) | compressed+encrypted content | Data Descriptor ]
@@ -19,33 +19,34 @@ these two inputs plus the private key corresponding to the stored public key.
 
 ---
 
-## 2. Content hashing
+## 2. Content identity and compound key
 
-The **xxh3-64** hash of the raw (pre-compression, pre-encryption) file content
-is the primary content identifier throughout T-Sync.
+T-Sync uses a compound file key derived from the **CRC32** and the **uncompressed size** of the raw (pre-compression, pre-encryption) file content as the primary content identifier.
 
-- Encoding in proto map keys: 16-character lowercase hex string (e.g. `"3d2cf48ab17e4c1a"`)
-- Encoding in `FileRecord.xxh3_64`: `fixed64` (same bits, binary)
-- The hash covers **file content only** — not filename, timestamps, or any metadata
-- This is analogous to CRC-32 in the ZIP Central Directory, with stronger
-  collision resistance
+- Compound key format: `<crc32_hex>_<uncompressed_size>` (e.g. `"1a2b3c4d_12345"`).
+  - `<crc32_hex>`: 8-character lowercase hexadecimal representation of the 32-bit CRC32 checksum, zero-padded if necessary.
+  - `<uncompressed_size>`: Decimal representation of the uncompressed file size in bytes.
+- Encoding in proto map keys: String representation of the compound key (e.g. `"1a2b3c4d_12345"`).
+- Encoding in `FileRecord.crc32`: `fixed32` binary (representing the raw CRC32 value).
+- The CRC32 checksum covers **file content only** — not filename, timestamps, or any metadata.
+- CRC32 is already computed and stored in every standard ZIP file header/descriptor, removing the need for a separate custom hashing pass. Combining CRC32 with the uncompressed size practically eliminates the risk of collisions.
 
 ---
 
 ## 3. Version resolution
 
-Every `Version` resolves to a complete `path → hash` map.
+Every `Version` resolves to a complete `path → file_key` map.
 
 ### FULL version
-`path_to_hash` is the complete map. No further resolution needed.
+`path_to_file_key` is the complete map. No further resolution needed.
 
 ### DELTA version
 Resolved in a single hop against its parent (which must be FULL):
 
 ```
-resolved_map = copy(parent.path_to_hash)
-for path, hash in version.delta_changes:
-    resolved_map[path] = hash
+resolved_map = copy(parent.path_to_file_key)
+for path, file_key in version.delta_changes:
+    resolved_map[path] = file_key
 for path in version.delta_deleted:
     delete resolved_map[path]
 ```
@@ -70,31 +71,25 @@ entries instead of 600 tombstones.
 
 ## 4. Encryption model
 
-Each unique file blob is encrypted with a symmetric **Data Encryption Key (DEK)**.
-The DEK is then wrapped (encrypted) with an asymmetric public key.
+Each unique file blob is compressed and then encrypted using ZipCrypto. The ZipCrypto password (which acts as the symmetric key) is itself encrypted using **NaCl Box** (Curve25519 ECDH + XSalsa20-Poly1305).
 
 ```
 plaintext content
     → compress (deflate or stored)
-    → encrypt with DEK (symmetric)
+    → encrypt with ZipCrypto using password
     → store as file-part object
 
-DEK
-    → encrypt with public_key (asymmetric)
-    → store as FileRecord.encrypted_dek
+ZipCrypto password
+    → encrypt with NaCl Box (ephemeral Curve25519 keypair + VM public key)
+    → store as FileRecord.encrypted_zip_password
 ```
 
-The public key is stored in `BackupMetadata.public_keys`, keyed by `key_id`.
-The `FileRecord` references only the `key_id`, not the key bytes directly.
+Decryption is derived via ECDH using the VM's private key and the stored `FileRecord.ephemeral_public_key`.
 
-**Key rotation**: to rotate keys, decrypt each affected DEK with the old private
-key, re-encrypt with the new public key, update `FileRecord.encrypted_dek` and
-`FileRecord.key_id`, and add the new public key to `BackupMetadata.public_keys`.
-The file-part objects themselves do not change.
+The VM public key is stored in `BackupMetadata.public_keys`, keyed by `key_id`.
+The `FileRecord` references this key via `key_id`.
 
-The specific asymmetric algorithm (RSA-OAEP, ECIES, X25519+AES-GCM wrap, etc.)
-is an implementation choice not encoded in v1. A future `key_algorithm` enum
-field may be added in a minor version.
+**Key rotation**: To rotate keys, decrypt each affected `encrypted_zip_password` with the old private key, re-encrypt with the new public key (using a fresh ephemeral keypair), update `FileRecord.encrypted_zip_password`, `FileRecord.ephemeral_public_key`, and `FileRecord.key_id`, and add the new public key to `BackupMetadata.public_keys`. The file-part objects themselves do not change.
 
 ---
 
@@ -102,12 +97,12 @@ field may be added in a minor version.
 
 To reconstruct a ZIP for version V:
 
-1. Resolve V to a complete `path → hash` map (see §3).
-2. For each `(path, hash)` pair:
-   a. Look up `FileRecord` in `BackupMetadata.files[hash]`.
-   b. Decrypt `FileRecord.encrypted_dek` using the private key for `FileRecord.key_id`.
-   c. Fetch the file-part object for `hash` from the object store.
-   d. Decrypt and decompress the content.
+1. Resolve V to a complete `path → file_key` map (see §3).
+2. For each `(path, file_key)` pair:
+   a. Look up `FileRecord` in `BackupMetadata.files[file_key]`.
+   b. Decrypt `FileRecord.encrypted_zip_password` using the private key for `FileRecord.key_id` and the `FileRecord.ephemeral_public_key`.
+   c. Fetch the file-part object for `file_key` from the object store.
+   d. Decrypt and decompress the content using the decrypted ZIP password.
    e. The LFH and Data Descriptor in the file-part object are already well-formed
       ZIP structures. Use them directly.
 3. Build the ZIP Central Directory:
@@ -115,8 +110,7 @@ To reconstruct a ZIP for version V:
      - File path from the resolved map key
      - `compressed_size`, `uncompressed_size` from `FileRecord` (or Data Descriptor)
      - `last_modified` from `FileRecord` → convert to DOS time/date
-     - CRC-32 from the Data Descriptor in the file-part object
-     - xxh3-64 from `FileRecord.xxh3_64` → embed in CD extra field (tag TBD)
+     - CRC-32 from `FileRecord.crc32` (or the Data Descriptor in the file-part object)
      - `relative_offset_of_local_header` → computed from sequential byte offsets
        as file-part objects are written
 4. Write End of Central Directory record.
@@ -130,15 +124,15 @@ To delete version V:
 1. If any version D has `D.parent_id == V.snowflake_id` (i.e. D is a DELTA
    against V):
    - Resolve D to its complete map (§3).
-   - Overwrite D as a FULL version: set `D.kind = VERSION_KIND_FULL`, `D.path_to_hash =
+   - Overwrite D as a FULL version: set `D.kind = VERSION_KIND_FULL`, `D.path_to_file_key =
      resolved_map`, clear `parent_id`, `delta_changes`, `delta_deleted`.
 2. Remove V from `BackupMetadata.versions`.
 3. GC orphaned `FileRecord`s:
    ```
-   live_hashes = union of all values across all path_to_hash maps
-   for hash in BackupMetadata.files:
-       if hash not in live_hashes:
-           delete BackupMetadata.files[hash]
+   live_keys = union of all values across all path_to_file_key maps
+   for file_key in BackupMetadata.files:
+       if file_key not in live_keys:
+           delete BackupMetadata.files[file_key]
            delete file-part object from object store
    ```
 
@@ -146,12 +140,13 @@ To delete version V:
 
 ## 7. File-part object naming
 
-File-part objects in the object store should be named by their content hash:
+File-part objects in the object store should be named by their compound file key:
 
 ```
-<store_root>/<hash[0:2]>/<hash>
+<store_root>/<key[0:2]>/<key>
 ```
 
+For example, if the key is `1a2b3c4d_12345`, the sharded path would be `<store_root>/1a/1a2b3c4d_12345`.
 The two-character prefix sharding avoids filesystem/object-store hot spots when
 there are many files (same convention as Git's object store).
 
@@ -166,7 +161,7 @@ A conforming implementation must:
 - Reject any DELTA version whose parent is not VERSION_KIND_FULL (no chains)
 - Correctly implement the DELTA resolution algorithm in §3
 - Correctly derive DOS time/date from `FileRecord.last_modified` for CD entries
-- Embed the xxh3-64 hash in the ZIP Central Directory extra field
+- Correctly identify files using the compound file key (`<crc32_hex>_<uncompressed_size>`)
 
 Test vectors are in `conformance/testdata/`. See that directory's README for
 the format.
