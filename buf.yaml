@@ -21,8 +21,8 @@ deps:
 lint:
   use:
     - STANDARD
-  # Enum values in this schema are intentionally prefixed (VERSION_KIND_*),
-  # which satisfies ENUM_VALUE_PREFIX. No exclusions needed.
+  # Enum values in the v1 schema are intentionally prefixed (VERSION_KIND_*),
+  # which satisfies ENUM_VALUE_PREFIX. v2 has no enums. No exclusions needed.
 
 # Breaking change detection.
 # FILE mode catches any change that would break existing generated code or
